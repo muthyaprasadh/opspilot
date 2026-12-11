@@ -68,6 +68,6 @@ const demo = seedDemo();
 app.listen(port, () => {
   const url = process.env.PUBLIC_URL || `http://localhost:${port}`;
   console.log(`OpsPilot running on ${url}`);
-  console.log(`Demo login: ${demo.email} / ${demo.password}`);
-  console.log(`Demo MCP URL: ${url}/mcp/${demo.key}`);
+  // Never print demo credentials or the bearer-style MCP URL to deployment logs.
+  console.log('Demo workspace initialized. Credentials and MCP URL are available only in the authenticated dashboard.');
 });
