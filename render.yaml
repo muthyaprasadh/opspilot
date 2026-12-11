@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: opspilot
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: DEMO_MCP_KEY
+        sync: false   # set a long random string in the Render dashboard
+      - key: DEMO_PASSWORD
+        sync: false   # test password you will give the reviewers
