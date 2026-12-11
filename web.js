@@ -27,25 +27,39 @@ const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('he
 const COOKIE = 'op_session';
 const WEEK = 7 * 24 * 3600;
 
-// ---------- small utilities ----------
 const esc = (s) =>
-  String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const fmt = (iso) => (iso ? `${iso.slice(0, 16).replace('T', ' ')} UTC` : '');
+  String(s ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  })[c]);
+
+const fmt = (iso) =>
+  iso ? `${String(iso).slice(0, 16).replace('T', ' ')} UTC` : '';
+
 const label = (s) => String(s).replace('_', ' ');
-const baseUrl = (req) => process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
+
+const baseUrl = (req) =>
+  process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
 
 function sign(payload) {
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const mac = crypto.createHmac('sha256', SECRET).update(body).digest('base64url');
   return `${body}.${mac}`;
 }
+
 function unsign(token) {
   const [body, mac] = String(token || '').split('.');
   if (!body || !mac) return null;
+
   const expected = crypto.createHmac('sha256', SECRET).update(body).digest('base64url');
   const a = Buffer.from(mac);
   const b = Buffer.from(expected);
+
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+
   try {
     const data = JSON.parse(Buffer.from(body, 'base64url').toString());
     return data.exp > Date.now() / 1000 ? data : null;
@@ -53,50 +67,96 @@ function unsign(token) {
     return null;
   }
 }
+
 function readCookie(req, name) {
   const raw = req.headers.cookie || '';
+
   for (const part of raw.split(';')) {
     const [k, ...v] = part.trim().split('=');
     if (k === name) return decodeURIComponent(v.join('='));
   }
+
   return null;
 }
+
 function setSession(req, res, userId) {
-  const token = sign({ uid: userId, exp: Math.floor(Date.now() / 1000) + WEEK });
+  const token = sign({
+    uid: userId,
+    exp: Math.floor(Date.now() / 1000) + WEEK
+  });
+
   const secure = req.secure ? '; Secure' : '';
-  res.setHeader('Set-Cookie', `${COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${WEEK}${secure}`);
+
+  res.setHeader(
+    'Set-Cookie',
+    `${COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${WEEK}${secure}`
+  );
 }
+
 function clearSession(res) {
-  res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+  res.setHeader(
+    'Set-Cookie',
+    `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`
+  );
 }
 
 const attempts = new Map();
+
 function tooManyAttempts(ip) {
-  const rec = attempts.get(ip) || { n: 0, reset: Date.now() + 15 * 60 * 1000 };
+  const rec = attempts.get(ip) || {
+    n: 0,
+    reset: Date.now() + 15 * 60 * 1000
+  };
+
   if (Date.now() > rec.reset) {
     rec.n = 0;
     rec.reset = Date.now() + 15 * 60 * 1000;
   }
+
   rec.n += 1;
   attempts.set(ip, rec);
+
   return rec.n > 20;
 }
 
-function auth(req, res, next) {
-  const data = unsign(readCookie(req, COOKIE));
-  const user = data && db.prepare('SELECT * FROM users WHERE id = ?').get(data.uid);
-  if (!user) return res.redirect('/login');
-  req.user = user;
-  req.ws = db.prepare('SELECT * FROM workspaces WHERE id = ?').get(user.workspace_id);
-  next();
+function asyncRoute(handler) {
+  return (req, res, next) => {
+    Promise.resolve(handler(req, res, next)).catch(next);
+  };
 }
 
-// ---------- layout ----------
+const auth = asyncRoute(async (req, res, next) => {
+  const data = unsign(readCookie(req, COOKIE));
+
+  if (!data) return res.redirect('/login');
+
+  const userResult = await db.query(
+    'SELECT * FROM users WHERE id = $1',
+    [data.uid]
+  );
+
+  const user = userResult.rows[0];
+
+  if (!user) return res.redirect('/login');
+
+  const workspaceResult = await db.query(
+    'SELECT * FROM workspaces WHERE id = $1',
+    [user.workspace_id]
+  );
+
+  const workspace = workspaceResult.rows[0];
+
+  if (!workspace) return res.redirect('/login');
+
+  req.user = user;
+  req.ws = workspace;
+
+  next();
+});
+
 const CSS = `
-:root{--bg:#f2f3ef;--card:#fff;--ink:#1a1f24;--mut:#69727c;--line:#dfe2dc;--brand:#0f6b6b;--brand-ink:#fff;
---sev1:#c4281c;--sev2:#d9680f;--sev3:#b58a00;--sev4:#5b7c99;--good:#1f7a4d;--field:#fbfbf9}
-@media (prefers-color-scheme:dark){:root{--bg:#101315;--card:#171b1e;--ink:#e8eaec;--mut:#98a1aa;--line:#2a3035;
---brand:#38b2ac;--brand-ink:#08201f;--sev1:#ff6b5e;--sev2:#ff9a4a;--sev3:#e5b933;--sev4:#8fb0cc;--good:#4cc38a;--field:#121618}}
+:root{--bg:#f2f3ef;--card:#fff;--ink:#1a1f24;--mut:#69727c;--line:#dfe2dc;--brand:#0f6b6b;--brand-ink:#fff;--sev1:#c4281c;--sev2:#d9680f;--sev3:#b58a00;--sev4:#5b7c99;--good:#1f7a4d;--field:#fbfbf9}
+@media (prefers-color-scheme:dark){:root{--bg:#101315;--card:#171b1e;--ink:#e8eaec;--mut:#98a1aa;--line:#2a3035;--brand:#38b2ac;--brand-ink:#08201f;--sev1:#ff6b5e;--sev2:#ff9a4a;--sev3:#e5b933;--sev4:#8fb0cc;--good:#4cc38a;--field:#121618}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 a{color:var(--brand)}
@@ -162,7 +222,6 @@ const options = (list, current) =>
 
 const sevBadge = (s) => `<span class="sev ${esc(s)}">${esc(s)}</span>`;
 
-// ---------- routes ----------
 export function mountWeb(app) {
   const form = express.urlencoded({ extended: false, limit: '100kb' });
 
@@ -171,20 +230,19 @@ export function mountWeb(app) {
   app.get('/', (req, res) => {
     const data = unsign(readCookie(req, COOKIE));
     if (data) return res.redirect('/dashboard');
-    res.send(
-      page(
-        'OpsPilot: run incidents from Claude',
-        `<h1>Run incidents from a Claude chat.</h1>
+
+    res.send(page(
+      'OpsPilot: run incidents from Claude',
+      `<h1>Run incidents from a Claude chat.</h1>
 <p class="mut" style="max-width:56ch">Tell Claude what broke. It writes the response plan and creates the incident, tasks and owners here.
 Your team edits them, tracks status, and customers see a live status page that stays up after the chat ends.</p>
 <p><a class="btn" href="/register">Create a workspace</a> <a class="btn ghost" href="/login">Log in</a></p>`
-      )
-    );
+    ));
   });
 
-  // --- auth pages ---
   const authForm = (kind, error = '') => {
     const isReg = kind === 'register';
+
     return page(
       isReg ? 'Create workspace' : 'Log in',
       `<div class="card" style="max-width:420px">
@@ -205,73 +263,96 @@ ${isReg ? '<label for="name">Company or team name</label><input id="name" name="
   app.get('/login', (req, res) => res.send(authForm('login')));
   app.get('/register', (req, res) => res.send(authForm('register')));
 
-  app.post('/login', form, (req, res) => {
-    if (tooManyAttempts(req.ip)) return res.status(429).send(authForm('login', 'Too many attempts. Try again in 15 minutes.'));
+  app.post('/login', form, asyncRoute(async (req, res) => {
+    if (tooManyAttempts(req.ip)) {
+      return res.status(429).send(authForm('login', 'Too many attempts. Try again in 15 minutes.'));
+    }
+
     const email = String(req.body.email || '').trim().toLowerCase();
-    const user = db.prepare('SELECT * FROM users WHERE email = ?').get(email);
+
+    const result = await db.query(
+      'SELECT * FROM users WHERE email = $1',
+      [email]
+    );
+
+    const user = result.rows[0];
+
     if (!user || !verifyPassword(String(req.body.password || ''), user.pass_hash)) {
       return res.status(401).send(authForm('login', 'Wrong email or password.'));
     }
+
     setSession(req, res, user.id);
     res.redirect(303, '/dashboard');
-  });
+  }));
 
-  app.post('/register', form, (req, res) => {
-    if (tooManyAttempts(req.ip)) return res.status(429).send(authForm('register', 'Too many attempts. Try again later.'));
+  app.post('/register', form, asyncRoute(async (req, res) => {
+    if (tooManyAttempts(req.ip)) {
+      return res.status(429).send(authForm('register', 'Too many attempts. Try again later.'));
+    }
+
     const name = String(req.body.name || '').trim();
     const email = String(req.body.email || '').trim().toLowerCase();
     const password = String(req.body.password || '');
-    if (!name || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return res.status(400).send(authForm('register', 'Enter a team name and a valid email.'));
-    if (password.length < 8) return res.status(400).send(authForm('register', 'Use a password with at least 8 characters.'));
-    if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) {
+
+    if (!name || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      return res.status(400).send(authForm('register', 'Enter a team name and a valid email.'));
+    }
+
+    if (password.length < 8) {
+      return res.status(400).send(authForm('register', 'Use a password with at least 8 characters.'));
+    }
+
+    const existing = await db.query(
+      'SELECT 1 FROM users WHERE email = $1',
+      [email]
+    );
+
+    if (existing.rowCount) {
       return res.status(409).send(authForm('register', 'That email already has a workspace. Log in instead.'));
     }
-    const ws = createWorkspace(name);
-    const uid = createUser(ws.id, email, password);
+
+    const ws = await createWorkspace(name);
+    const uid = await createUser(ws.id, email, password);
+
     setSession(req, res, uid);
     res.redirect(303, '/dashboard');
-  });
+  }));
 
   app.post('/logout', (req, res) => {
     clearSession(res);
     res.redirect(303, '/');
   });
 
-  // --- dashboard ---
-  app.get('/dashboard', auth, (req, res) => {
+  app.get('/dashboard', auth, asyncRoute(async (req, res) => {
     const ws = req.ws;
-    const incidents = listIncidents(ws.id);
+    const incidents = await listIncidents(ws.id);
     const open = incidents.filter((i) => i.status !== 'resolved');
     const allTasks = incidents.flatMap((i) => i.tasks);
     const openTasks = allTasks.filter((t) => t.status !== 'done').length;
     const mcpUrl = `${baseUrl(req)}/mcp/${ws.mcp_key}`;
 
     const rows = incidents.length
-      ? incidents
-          .map((i) => {
-            const done = i.tasks.filter((t) => t.status === 'done').length;
-            return `<a class="inc ${esc(i.severity)} ${i.status === 'resolved' ? 'resolved' : ''}" href="/incidents/${i.id}">
+      ? incidents.map((i) => {
+          const done = i.tasks.filter((t) => t.status === 'done').length;
+
+          return `<a class="inc ${esc(i.severity)} ${i.status === 'resolved' ? 'resolved' : ''}" href="/incidents/${i.id}">
 <span class="t">${esc(i.title)}</span><span>${sevBadge(i.severity)}</span>
 <span class="mut">${esc(label(i.status))}${i.owner ? ` · ${esc(i.owner)}` : ''} · ${done}/${i.tasks.length} tasks done</span>
 <span>${i.public ? '<span class="pill live">on status page</span>' : '<span class="pill">internal</span>'}</span>
 </a>`;
-          })
-          .join('')
+        }).join('')
       : `<div class="card"><b>No incidents yet.</b><p class="mut" style="margin:4px 0 0">Ask Claude to create one, or use the form below.</p></div>`;
 
-    res.send(
-      page(
-        `${ws.name} · OpsPilot`,
-        `<h1>${esc(ws.name)}</h1>
+    res.send(page(
+      `${ws.name} · OpsPilot`,
+      `<h1>${esc(ws.name)}</h1>
 <div class="stats">
 <div><b>${open.length}</b><span>open incidents</span></div>
 <div><b>${openTasks}</b><span>open tasks</span></div>
 <div><b>${incidents.length - open.length}</b><span>resolved</span></div>
 </div>
-
 <h2>Incidents</h2>
 ${rows}
-
 <details style="margin-top:18px"><summary>Open an incident manually</summary>
 <form class="card" method="post" action="/incidents" style="margin-top:10px">
 <div class="row">
@@ -282,7 +363,6 @@ ${rows}
 <label for="n-sum">Summary</label><textarea id="n-sum" name="summary"></textarea>
 <p><button type="submit">Open incident</button></p>
 </form></details>
-
 <h2>Connect Claude</h2>
 <div class="card">
 <p style="margin-top:0">Add this as a custom connector in Claude (Settings, then Connectors, then Add custom connector):</p>
@@ -291,56 +371,66 @@ ${rows}
 <form method="post" action="/workspace/rotate-key" onsubmit="return confirm('Disconnect Claude and issue a new URL?')">
 <button class="danger" type="submit">Generate a new URL</button></form>
 </div>`,
-        { nav: loggedNav(ws) }
-      )
+      { nav: loggedNav(ws) }
+    ));
+  }));
+
+  app.post('/workspace/rotate-key', auth, form, asyncRoute(async (req, res) => {
+    await db.query(
+      'UPDATE workspaces SET mcp_key = $1 WHERE id = $2',
+      [randomKey(), req.ws.id]
     );
-  });
 
-  app.post('/workspace/rotate-key', auth, form, (req, res) => {
-    db.prepare('UPDATE workspaces SET mcp_key = ? WHERE id = ?').run(randomKey(), req.ws.id);
     res.redirect(303, '/dashboard');
-  });
+  }));
 
-  // --- incidents ---
-  app.post('/incidents', auth, form, (req, res) => {
-    const inc = createIncident(
+  app.post('/incidents', auth, form, asyncRoute(async (req, res) => {
+    const inc = await createIncident(
       req.ws.id,
-      { title: req.body.title, severity: req.body.severity, summary: req.body.summary, owner: req.body.owner },
+      {
+        title: req.body.title,
+        severity: req.body.severity,
+        summary: req.body.summary,
+        owner: req.body.owner
+      },
       req.user.email
     );
-    res.redirect(303, `/incidents/${inc.id}`);
-  });
 
-  app.get('/incidents/:id', auth, (req, res) => {
-    const inc = getIncident(req.ws.id, Number(req.params.id));
-    if (!inc) return res.status(404).send(page('Not found', '<h1>Incident not found</h1><p><a href="/dashboard">Back to dashboard</a></p>', { nav: loggedNav(req.ws) }));
+    res.redirect(303, `/incidents/${inc.id}`);
+  }));
+
+  app.get('/incidents/:id', auth, asyncRoute(async (req, res) => {
+    const inc = await getIncident(req.ws.id, Number(req.params.id));
+
+    if (!inc) {
+      return res.status(404).send(page(
+        'Not found',
+        '<h1>Incident not found</h1><p><a href="/dashboard">Back to dashboard</a></p>',
+        { nav: loggedNav(req.ws) }
+      ));
+    }
+
     const statusUrl = `/status/${esc(req.ws.slug)}`;
 
-    const tasks = inc.tasks
-      .map(
-        (t) => `<form class="task" method="post" action="/tasks/${t.id}">
+    const tasks = inc.tasks.map((t) =>
+      `<form class="task" method="post" action="/tasks/${t.id}">
 <div><label>Task</label><input name="title" value="${esc(t.title)}" required maxlength="300"></div>
 <div><label>Assignee</label><input name="assignee" value="${esc(t.assignee)}" maxlength="120"></div>
 <div><label>Priority</label><select name="priority">${options(PRIORITIES, t.priority)}</select></div>
 <div><label>Status</label><select name="status">${options(TASK_STATUSES, t.status)}</select></div>
 <div class="acts"><button type="submit">Save</button><button class="danger" type="submit" formaction="/tasks/${t.id}/delete" formnovalidate>Delete</button></div>
 </form>`
-      )
-      .join('');
+    ).join('');
 
-    const timeline = inc.timeline
-      .map(
-        (e) => `<li>${esc(e.message)}${e.internal ? ' <span class="pill">internal</span>' : ''}<small>${esc(fmt(e.created_at))} · ${esc(e.author)}</small></li>`
-      )
-      .join('');
+    const timeline = inc.timeline.map((e) =>
+      `<li>${esc(e.message)}${e.internal ? ' <span class="pill">internal</span>' : ''}<small>${esc(fmt(e.created_at))} · ${esc(e.author)}</small></li>`
+    ).join('');
 
-    res.send(
-      page(
-        `${inc.title} · OpsPilot`,
-        `<p><a href="/dashboard">&larr; All incidents</a></p>
+    res.send(page(
+      `${inc.title} · OpsPilot`,
+      `<p><a href="/dashboard">&larr; All incidents</a></p>
 <h1>${esc(inc.title)}</h1>
 <p class="mut">${sevBadge(inc.severity)} · ${esc(label(inc.status))} · opened ${esc(fmt(inc.created_at))}${inc.public ? ` · <a href="${statusUrl}" target="_blank" rel="noopener">live on status page</a>` : ''}</p>
-
 <form class="card" method="post" action="/incidents/${inc.id}">
 <label for="title">Title</label><input id="title" name="title" value="${esc(inc.title)}" required maxlength="200">
 <div class="row">
@@ -354,7 +444,6 @@ ${rows}
 <p class="note">The title, status, summary, impact and non-internal timeline updates are public when this is checked. Tasks are never public.</p>
 <p><button type="submit">Save changes</button></p>
 </form>
-
 <h2>Tasks</h2>
 <div class="card">
 ${tasks || '<p class="mut" style="margin:0">No tasks yet.</p>'}
@@ -366,7 +455,6 @@ ${tasks || '<p class="mut" style="margin:0">No tasks yet.</p>'}
 <div class="acts"><button type="submit">Add task</button></div>
 </form>
 </div>
-
 <h2>Timeline</h2>
 <div class="card">
 <form method="post" action="/incidents/${inc.id}/timeline" style="display:flex;gap:8px;margin-bottom:12px">
@@ -374,82 +462,144 @@ ${tasks || '<p class="mut" style="margin:0">No tasks yet.</p>'}
 </form>
 <ul class="tl">${timeline}</ul>
 </div>
-
 <form method="post" action="/incidents/${inc.id}/delete" onsubmit="return confirm('Delete this incident and its tasks?')" style="margin-top:28px">
 <button class="danger" type="submit">Delete incident</button></form>`,
-        { nav: loggedNav(req.ws) }
-      )
-    );
-  });
+      { nav: loggedNav(req.ws) }
+    ));
+  }));
 
-  app.post('/incidents/:id', auth, form, (req, res) => {
+  app.post('/incidents/:id', auth, form, asyncRoute(async (req, res) => {
     const id = Number(req.params.id);
     const b = req.body;
-    const inc = updateIncident(
+
+    const inc = await updateIncident(
       req.ws.id,
       id,
-      { title: b.title, severity: b.severity, status: b.status, owner: b.owner, summary: b.summary, impact: b.impact, public: b.public === '1' },
+      {
+        title: b.title,
+        severity: b.severity,
+        status: b.status,
+        owner: b.owner,
+        summary: b.summary,
+        impact: b.impact,
+        public: b.public === '1'
+      },
       req.user.email
     );
+
     if (!inc) return res.status(404).send('Not found');
-    res.redirect(303, `/incidents/${id}`);
-  });
 
-  app.post('/incidents/:id/delete', auth, form, (req, res) => {
-    deleteIncident(req.ws.id, Number(req.params.id));
+    res.redirect(303, `/incidents/${id}`);
+  }));
+
+  app.post('/incidents/:id/delete', auth, form, asyncRoute(async (req, res) => {
+    await deleteIncident(req.ws.id, Number(req.params.id));
     res.redirect(303, '/dashboard');
-  });
+  }));
 
-  app.post('/incidents/:id/tasks', auth, form, (req, res) => {
+  app.post('/incidents/:id/tasks', auth, form, asyncRoute(async (req, res) => {
     const id = Number(req.params.id);
-    const t = addTask(req.ws.id, id, { title: req.body.title, assignee: req.body.assignee, priority: req.body.priority }, req.user.email);
-    if (!t) return res.status(404).send('Not found');
-    res.redirect(303, `/incidents/${id}`);
-  });
 
-  app.post('/incidents/:id/timeline', auth, form, (req, res) => {
+    const task = await addTask(
+      req.ws.id,
+      id,
+      {
+        title: req.body.title,
+        assignee: req.body.assignee,
+        priority: req.body.priority
+      },
+      req.user.email
+    );
+
+    if (!task) return res.status(404).send('Not found');
+
+    res.redirect(303, `/incidents/${id}`);
+  }));
+
+  app.post('/incidents/:id/timeline', auth, form, asyncRoute(async (req, res) => {
     const id = Number(req.params.id);
-    if (!addTimeline(req.ws.id, id, req.body.message, req.user.email)) return res.status(404).send('Not found');
+
+    const added = await addTimeline(
+      req.ws.id,
+      id,
+      req.body.message,
+      req.user.email
+    );
+
+    if (!added) return res.status(404).send('Not found');
+
     res.redirect(303, `/incidents/${id}`);
-  });
+  }));
 
-  app.post('/tasks/:id', auth, form, (req, res) => {
-    const t = updateTask(req.ws.id, Number(req.params.id), req.body, req.user.email);
-    if (!t) return res.status(404).send('Not found');
-    res.redirect(303, `/incidents/${t.incident_id}`);
-  });
+  app.post('/tasks/:id', auth, form, asyncRoute(async (req, res) => {
+    const task = await updateTask(
+      req.ws.id,
+      Number(req.params.id),
+      req.body,
+      req.user.email
+    );
 
-  app.post('/tasks/:id/delete', auth, form, (req, res) => {
-    const t = deleteTask(req.ws.id, Number(req.params.id));
-    if (!t) return res.status(404).send('Not found');
-    res.redirect(303, `/incidents/${t.incident_id}`);
-  });
+    if (!task) return res.status(404).send('Not found');
 
-  // --- public status page (no login) ---
-  app.get('/status/:slug', (req, res) => {
-    const ws = db.prepare('SELECT * FROM workspaces WHERE slug = ?').get(req.params.slug);
-    if (!ws) return res.status(404).send(page('Not found', '<h1>Status page not found</h1>'));
-    const incidents = publicIncidents(ws.id);
+    res.redirect(303, `/incidents/${task.incident_id}`);
+  }));
+
+  app.post('/tasks/:id/delete', auth, form, asyncRoute(async (req, res) => {
+    const task = await deleteTask(
+      req.ws.id,
+      Number(req.params.id)
+    );
+
+    if (!task) return res.status(404).send('Not found');
+
+    res.redirect(303, `/incidents/${task.incident_id}`);
+  }));
+
+  app.get('/status/:slug', asyncRoute(async (req, res) => {
+    const result = await db.query(
+      'SELECT * FROM workspaces WHERE slug = $1',
+      [req.params.slug]
+    );
+
+    const ws = result.rows[0];
+
+    if (!ws) {
+      return res.status(404).send(page(
+        'Not found',
+        '<h1>Status page not found</h1>'
+      ));
+    }
+
+    const incidents = await publicIncidents(ws.id);
     const active = incidents.filter((i) => i.status !== 'resolved');
     const past = incidents.filter((i) => i.status === 'resolved');
 
-    const card = (i) => `<article class="card" style="margin-bottom:12px;border-left:5px solid var(--${i.severity === 'SEV1' ? 'sev1' : i.severity === 'SEV2' ? 'sev2' : i.severity === 'SEV3' ? 'sev3' : 'sev4'})">
+    const card = (i) =>
+      `<article class="card" style="margin-bottom:12px;border-left:5px solid var(--${i.severity === 'SEV1' ? 'sev1' : i.severity === 'SEV2' ? 'sev2' : i.severity === 'SEV3' ? 'sev3' : 'sev4'})">
 <div style="display:flex;justify-content:space-between;gap:12px"><b>${esc(i.title)}</b><span class="pill">${esc(label(i.status))}</span></div>
 ${i.summary ? `<p style="white-space:pre-wrap;margin:8px 0">${esc(i.summary)}</p>` : ''}
 ${i.impact ? `<p class="mut" style="margin:0 0 8px"><b>Impact:</b> ${esc(i.impact)}</p>` : ''}
 <ul class="tl">${i.timeline.map((e) => `<li>${esc(e.message)}<small>${esc(fmt(e.created_at))}</small></li>`).join('')}</ul>
 </article>`;
 
-    res.send(
-      page(
-        `${ws.name} status`,
-        `<h1>${esc(ws.name)} status</h1>
+    res.send(page(
+      `${ws.name} status`,
+      `<h1>${esc(ws.name)} status</h1>
 <div class="banner ${active.length ? 'active' : ''}">${active.length ? `${active.length} active incident${active.length > 1 ? 's' : ''}` : 'All systems operational'}</div>
 ${active.length ? `<h2>Active</h2>${active.map(card).join('')}` : ''}
 ${past.length ? `<h2>Past incidents</h2>${past.map(card).join('')}` : ''}
 <p class="note">Updated ${esc(fmt(new Date().toISOString()))}. This page refreshes every minute.</p>`,
-        { head: '<meta http-equiv="refresh" content="60">' }
-      )
+      { head: '<meta http-equiv="refresh" content="60">' }
+    ));
+  }));
+
+  app.use((error, req, res, next) => {
+    console.error('Web request error:', error);
+
+    if (res.headersSent) return next(error);
+
+    res.status(500).send(
+      page('Server error', '<h1>Something went wrong</h1><p>Please try again.</p>')
     );
   });
 }
